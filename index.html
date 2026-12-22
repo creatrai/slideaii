@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SlideAI: презентации с ИИ</title>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+:root{--v:#8b5cf6;--line:#2c2933}
+*{box-sizing:border-box;margin:0}
+body{background:#000;color:#fff;font:16px/1.5 Inter,sans-serif}
+main,header{max-width:1000px;margin:auto;padding:20px}
+header{font:600 20px Unbounded,sans-serif}header b{color:var(--v)}
+h1{font:600 clamp(30px,7vw,68px)/1.1 Unbounded,sans-serif;margin:32px 0}
+[hidden]{display:none!important}
+form{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.wide{grid-column:1/-1}
+label{display:grid;gap:6px;color:#bbb}
+input,select,textarea,button{font:inherit;border-radius:10px;border:1px solid var(--line);background:#121016;color:#fff;padding:13px;width:100%}
+button{cursor:pointer;width:auto;transition:.2s}
+button:hover{border-color:var(--v);transform:translateY(-2px)}
+button:disabled{opacity:.5;cursor:wait}
+:focus-visible{outline:2px solid var(--v)}
+.main{background:#fff;color:#000;font-weight:700;font-size:19px;width:100%;padding:18px}
+.main:hover{background:var(--v);color:#fff}
+#status{min-height:24px;margin:14px 0;color:#c4b5fd}
+.busy::after{content:'';display:block;height:3px;background:var(--v);animation:load 1.5s ease-in-out infinite}
+@keyframes load{0%{width:0}50%{width:100%}100%{width:0;margin-left:100%}}
+.bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:24px}.bar select{width:auto}
+.card{margin-bottom:36px;animation:in .4s}
+@keyframes in{from{opacity:0;transform:scale(.97)}}
+.frame{aspect-ratio:16/9;overflow:hidden;position:relative;border:1px solid var(--line)}
+.slide{width:960px;height:540px;position:absolute;transform-origin:0 0;overflow:hidden}
+.slide>div{position:absolute;overflow:hidden;overflow-wrap:break-word}
+[contenteditable]{white-space:pre-wrap;line-height:1.25}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.tools button{font-size:14px;padding:8px 12px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>Slide<b>AI</b></header>
+<main>
+<section id="home">
+  <h1>Создай презентацию за пару минут</h1>
+  <form id="form">
+    <label class="wide">О чём будет презентация?<textarea id="topic" rows="3" maxlength="300" required placeholder="Например: как работает чёрная дыра"></textarea></label>
+    <label>Язык<select id="lang"><option value="ru">Русский</option><option value="kk">Қазақша</option><option value="en">English</option></select></label>
+    <label>Слайдов<select id="count"><option>5</option><option selected>7</option><option>10</option><option>15</option><option>20</option></select></label>
+    <label>Стиль<select id="style"></select></label>
+    <label>Аудитория<select id="audience"><option>Школа</option><option>Университет</option><option>Работа</option></select></label>
+    <div class="wide"><button class="main" id="go">Создать презентацию</button></div>
+  </form>
+</section>
+<p id="status" role="status"></p>
+<section id="editor" hidden>
+  <div class="bar">
+    <button id="back">Новая тема</button>
+    <select id="theme" aria-label="Оформление"></select>
+    <button id="pptx">Скачать PPTX</button>
+    <button id="pdf">Скачать PDF</button>
+  </div>
+  <div id="slides"></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+// фон, текст, акцент, шрифт
+const themes = {
+ 'Минимализм':['FFFFFF','111111','7C3AED','Arial'],
+ 'Современный':['0F0D15','FFFFFF','A78BFA','Arial'],
+ '3D':['EDE9FE','1E1035','6D28D9','Trebuchet MS'],
+ 'Научный':['F5F7FA','14213D','4F46E5','Georgia'],
+ 'Деловой':['FFFFFF','1F2937','4C1D95','Calibri'],
+ 'Яркий':['6D28D9','FFFFFF','FDE047','Trebuchet MS'],
+ 'Тёмный':['000000','EEEEEE','8B5CF6','Arial'],
+ 'Креативный':['FAF5FF','2E1065','C026D3','Georgia']
+};
+for (const n in themes) { $('style').add(new Option(n)); $('theme').add(new Option(n)); }
+let slides = [];
+const say = (text, busy) => { $('status').textContent = text; $('status').className = busy ? 'busy' : ''; };
+
+async function api(url, options) {
+  const r = await fetch(url, options);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || 'Сервер не ответил. Попробуйте ещё раз.');
+  return data;
+}
+
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  $('go').disabled = true;
+  say('Изучаю тему и собираю слайды. Это занимает 1–3 минуты.', true);
+  try {
+    const data = await api('/api/generate', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ topic:$('topic').value, lang:$('lang').value, count:+$('count').value, style:$('style').value, audience:$('audience').value }) });
+    slides = data.slides;
+    for (const s of slides) if (s.img) s.img = await crop(s.img).catch(() => '');
+    $('theme').value = $('style').value;
+    $('home').hidden = true; $('editor').hidden = false;
+    say('Готово. Нажмите на любой текст, чтобы изменить его.');
+    render();
+  } catch (err) { say(err.message); }
+  $('go').disabled = false;
+};
+
+// Единая геометрия для экрана, PDF и PowerPoint
+function boxes(s, i) {
+  const cover = i === 0, w = s.img ? 472 : 864;
+  return [
+    { key:'title', x:48, y:cover?110:40, w, h:cover?210:120, size:cover?48:34, bold:true },
+    { key:'bullets', x:48, y:cover?330:175, w, h:cover?100:230, size:cover?20:22 },
+    { key:'fact', x:48, y:435, w, h:80, size:17, accent:true },
+    { key:'credit', x:48, y:515, w, h:18, size:10 }
+  ];
+}
+
+function render() {
+  const [bg, fg, accent, font] = themes[$('theme').value];
+  $('slides').replaceChildren(...slides.map((s, i) => {
+    const card = document.createElement('div'); card.className = 'card';
+    const frame = document.createElement('div'); frame.className = 'frame';
+    const el = document.createElement('div'); el.className = 'slide';
+    el.style.cssText = `background:#${bg};color:#${fg};font-family:${font}`;
+    const add = css => { const d = document.createElement('div'); d.style.cssText = css; el.append(d); return d; };
+    add(`left:48px;top:20px;width:80px;height:8px;background:#${accent}`);
+    if (s.img) {
+      if ($('theme').value === '3D') add(`left:536px;top:44px;width:376px;height:476px;background:#${accent}`);
+      const is3d = $('theme').value === '3D';
+      add(`left:${is3d?560:560}px;top:${is3d?20:0}px;width:${is3d?376:400}px;height:${is3d?476:540}px;background:url(${s.img}) center/cover`);
+    }
+    for (const b of boxes(s, i)) {
+      const d = add(`left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;font-size:${b.size}px;font-weight:${b.bold?700:400};${b.accent?'color:#'+accent:''}`);
+      d.contentEditable = 'plaintext-only';
+      d.setAttribute('aria-label', b.key);
+      d.textContent = b.key === 'bullets' ? s.bullets.join('\n') : s[b.key] || '';
+      d.oninput = () => s[b.key] = b.key === 'bullets' ? d.innerText.split('\n').filter(x => x.trim()) : d.innerText;
+    }
+    frame.append(el);
+    const tools = document.createElement('div'); tools.className = 'tools';
+    const button = (name, fn) => { const x = document.createElement('button'); x.textContent = name; x.onclick = fn; tools.append(x); };
+    button('Добавить слайд после', () => { slides.splice(i+1, 0, { title:'Новый слайд', bullets:['Ваш текст'], fact:'', query:s.query, img:'' }); render(); });
+    button('Удалить', () => { if (slides.length === 1) return say('Нужен хотя бы один слайд.'); slides.splice(i,1); render(); });
+    button('Другое фото', async () => {
+      say('Ищу фото…', true);
+      try { s.page = (s.page || 1) + 1; const found = await api(`/api/image?q=${encodeURIComponent(s.query)}&page=${s.page}`); s.img = await crop(found.img); s.credit = found.credit; say('Фото заменено.'); render(); }
+      catch (e) { say(e.message); }
+    });
+    button('Своё фото', () => upload(s));
+    button('Убрать фото', () => { s.img = ''; s.credit = ''; render(); });
+    card.append(frame, tools);
+    return card;
+  }));
+  resize();
+}
+
+async function crop(source) {
+  const blob = typeof source === 'string' ? await (await fetch(source)).blob() : source;
+  const im = await createImageBitmap(blob);
+  const c = document.createElement('canvas'); c.width = 800; c.height = 1080;
+  const k = Math.max(800/im.width, 1080/im.height);
+  c.getContext('2d').drawImage(im, (800-im.width*k)/2, (1080-im.height*k)/2, im.width*k, im.height*k);
+  return c.toDataURL('image/jpeg', .85);
+}
+
+function upload(s) {
+  const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/*';
+  input.onchange = async () => {
+    try { s.img = await crop(input.files[0]); s.credit = ''; render(); }
+    catch { say('Не удалось открыть фото. Выберите JPG или PNG.'); }
+  };
+  input.click();
+}
+
+function resize() {
+  document.querySelectorAll('.frame').forEach(f => f.firstChild.style.transform = `scale(${f.clientWidth/960})`);
+}
+addEventListener('resize', resize);
+$('theme').onchange = render;
+$('back').onclick = () => { if ($('back').dataset.ok) { $('home').hidden = false; $('editor').hidden = true; delete $('back').dataset.ok; say(''); } else { $('back').dataset.ok = 1; say('Несохранённые слайды заменятся новыми. Нажмите «Новая тема» ещё раз.'); } };
+
+async function exporting(btn, fn) {
+  btn.disabled = true; say('Готовлю файл…', true);
+  try { await fn(); say('Файл готов, проверьте загрузки.'); }
+  catch (e) { console.error(e); say('Не удалось создать файл. Попробуйте ещё раз.'); }
+  btn.disabled = false;
+}
+
+$('pptx').onclick = () => exporting($('pptx'), async () => {
+  const [bg, fg, accent, font] = themes[$('theme').value], is3d = $('theme').value === '3D';
+  const p = new PptxGenJS(); p.layout = 'LAYOUT_WIDE';
+  const n = v => v / 72; // 960×540 px = 13.33×7.5 дюйма
+  slides.forEach((s, i) => {
+    const page = p.addSlide(); page.background = { color: bg };
+    const rect = (x,y,w,h) => page.addShape('rect', { x:n(x), y:n(y), w:n(w), h:n(h), fill:{ color:accent } });
+    rect(48,20,80,8);
+    if (s.img) {
+      if (is3d) rect(536,44,376,476);
+      page.addImage({ data:s.img, x:n(560), y:n(is3d?20:0), w:n(is3d?376:400), h:n(is3d?476:540) });
+    }
+    for (const b of boxes(s, i)) {
+      const text = b.key === 'bullets' ? s.bullets.join('\n') : s[b.key];
+      if (text) page.addText(text, { x:n(b.x), y:n(b.y), w:n(b.w), h:n(b.h), fontSize:b.size, fontFace:font, bold:!!b.bold, color:b.accent?accent:fg, valign:'top', margin:0, fit:'shrink' });
+    }
+  });
+  await p.writeFile({ fileName:'SlideAI.pptx' });
+});
+
+$('pdf').onclick = () => exporting($('pdf'), async () => {
+  const pdf = new jspdf.jsPDF({ orientation:'landscape', unit:'px', format:[960,540], hotfixes:['px_scaling'] });
+  const list = [...document.querySelectorAll('.slide')];
+  for (let i = 0; i < list.length; i++) {
+    const copy = list[i].cloneNode(true);
+    copy.style.transform = 'none'; copy.style.left = '-2000px'; copy.style.top = '0';
+    document.body.append(copy);
+    // стили .slide>div должны действовать и на копию
+    try {
+      const canvas = await html2canvas(copy, { scale:1.5, width:960, height:540 });
+      if (i) pdf.addPage([960,540], 'landscape');
+      pdf.addImage(canvas.toDataURL('image/jpeg', .9), 'JPEG', 0, 0, 960, 540);
+    } finally { copy.remove(); }
+  }
+  pdf.save('SlideAI.pdf');
+});
+</script>
+</body>
+</html>
